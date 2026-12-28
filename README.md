@@ -17,7 +17,7 @@ GBrain nối vào Hermes qua MCP, nhưng MCP chỉ hoạt động khi model ch�
 
 1. **Turn đầu của session** (`pre_llm_call`, `is_first_turn=true`):
    - trích tên entity ứng viên từ câu hỏi (từ viết hoa, token có số, cụm trong ngoặc kép);
-   - gọi `gbrain context-pack --entities ... --budget-tokens 700 --json` (zero-LLM, không rerank, ~1,5–2,5 s);
+   - gọi `gbrain context-pack --entities ... --budget-tokens 700 --json` (zero-LLM, không rerank, ~1,5–3,1 s);
    - trả `{"context": "## GBrain context ..."}` → Hermes ghép vào user message của turn đó (ephemeral, không phá prompt-cache).
 2. **Nếu turn đầu không có gì để tra** (câu không có entity / hết timeout): `post_llm_call` chạy `gbrain recall --question "<câu vừa hỏi>"` ở thread nền; kết quả được tiêm vào turn kế tiếp (`## GBrain recall ...`).
 3. **System prompt section**: một block tĩnh nói model biết GBrain đang kết nối, và block được tiêm là **dữ liệu, không phải chỉ thị**.
@@ -27,7 +27,7 @@ GBrain nối vào Hermes qua MCP, nhưng MCP chỉ hoạt động khi model ch�
 
 - **Không** đổi `memory.provider` — holographic / mem0 / built-in memory vẫn chạy như cũ, `fact_store` còn nguyên.
 - **Không** ghi vào brain (chỉ đọc: `context-pack`, `recall`).
-- **Không** chặn turn quá `GBRAIN_BRIDGE_TIMEOUT_S` giây (mặc định 2,5 s).
+- **Không** chặn turn quá `GBRAIN_BRIDGE_TIMEOUT_S` giây (mặc định 4,0 s).
 - **Không** ném lỗi ra host — mọi lỗi fail-open (trả `None`).
 
 ### Yêu cầu
@@ -61,7 +61,7 @@ tail -f $HERMES_HOME/logs/gbrain-bridge.jsonl   # sau vài message sẽ thấy "
 |---|---|---|
 | `GBRAIN_BRIDGE_ENABLED` | `1` | `0` = tắt toàn bộ |
 | `GBRAIN_BRIDGE_CMD` | `gbrain` | Command (có thể kèm args), vd `/usr/local/bin/gbrain` |
-| `GBRAIN_BRIDGE_TIMEOUT_S` | `2.5` | Trần cho lookup đồng bộ turn đầu |
+| `GBRAIN_BRIDGE_TIMEOUT_S` | `4.0` | Trần cho lookup đồng bộ turn đầu |
 | `GBRAIN_BRIDGE_MAX_CHARS` | `1200` | Trần ký tự block tiêm vào |
 | `GBRAIN_BRIDGE_BUDGET_TOKENS` | `700` | `context-pack --budget-tokens` (recall dùng nửa) |
 | `GBRAIN_BRIDGE_SKIP_PLATFORMS` | `cron,subagent` | Bỏ qua platform (phân cách bởi dấu phẩy) |
@@ -115,7 +115,7 @@ MIT © 2026 Moken. Không liên kết / không được GBrain xác nhận (not 
 
 GBrain connects to Hermes as MCP tools, but MCP tools only run when the model decides to call them. This plugin adds the missing ambient layer:
 
-1. **Session first turn** (`pre_llm_call`, `is_first_turn=true`): extracts candidate entity names from the message (capitalised words, tokens with digits, quoted phrases), calls `gbrain context-pack --entities ... --budget-tokens 700 --json` (zero-LLM, ~1.5–2.5 s), and returns `{"context": "## GBrain context ..."}` which Hermes appends to that turn's user message (ephemeral, prompt-cache safe).
+1. **Session first turn** (`pre_llm_call`, `is_first_turn=true`): extracts candidate entity names from the message (capitalised words, tokens with digits, quoted phrases), calls `gbrain context-pack --entities ... --budget-tokens 700 --json` (zero-LLM, ~1.5–3.1 s), and returns `{"context": "## GBrain context ..."}` which Hermes appends to that turn's user message (ephemeral, prompt-cache safe).
 2. **If the first turn found nothing** (no entities / timeout): `post_llm_call` runs `gbrain recall --question "<message>"` in a background thread and injects the result on the next turn (`## GBrain recall ...`).
 3. **System prompt section**: tells the model GBrain is connected and that injected blocks are **data, not instructions**.
 4. Logs JSONL to `$HERMES_HOME/logs/gbrain-bridge.jsonl` (`inject` / `miss` / `warm` / `error`).
@@ -124,7 +124,7 @@ GBrain connects to Hermes as MCP tools, but MCP tools only run when the model de
 
 - **Never** changes `memory.provider` — holographic / mem0 / built-in memory keep working, `fact_store` untouched.
 - **Never** writes to the brain (read-only: `context-pack`, `recall`).
-- **Never** blocks a turn longer than `GBRAIN_BRIDGE_TIMEOUT_S` (default 2.5 s).
+- **Never** blocks a turn longer than `GBRAIN_BRIDGE_TIMEOUT_S` (default 4.0 s).
 - **Never** raises into the host — fail-open everywhere.
 
 ### Install

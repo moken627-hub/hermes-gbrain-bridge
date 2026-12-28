@@ -26,7 +26,7 @@ CONFIG (environment variables)
 ------------------------------
 GBRAIN_BRIDGE_ENABLED     1/0          default 1
 GBRAIN_BRIDGE_CMD         "gbrain"     command (may include args, e.g. "/usr/local/bin/gbrain")
-GBRAIN_BRIDGE_TIMEOUT_S   2.5          hard cap for the synchronous first-turn lookup
+GBRAIN_BRIDGE_TIMEOUT_S   4.0          hard cap for the synchronous first-turn lookup
 GBRAIN_BRIDGE_MAX_CHARS   1200         cap for the injected block
 GBRAIN_BRIDGE_BUDGET_TOKENS 700        context_pack --budget-tokens
 GBRAIN_BRIDGE_SKIP_PLATFORMS "cron,subagent"
@@ -104,7 +104,7 @@ def _gbrain_cmd() -> list[str]:
 
 
 def _timeout_s() -> float:
-    return _env_float("GBRAIN_BRIDGE_TIMEOUT_S", 2.5)
+    return _env_float("GBRAIN_BRIDGE_TIMEOUT_S", 4.0)
 
 
 def _max_chars() -> int:
@@ -191,7 +191,7 @@ def _has_signal(message: str) -> bool:
     return norm not in _ACK_WORDS
 
 
-def _candidates(message: str, limit: int = 8) -> list[str]:
+def _candidates(message: str, limit: int = 4) -> list[str]:
     """Candidate entity names: quoted phrases + capitalised words + tokens with digits."""
     out: list[str] = []
     seen: set[str] = set()
