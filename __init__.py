@@ -49,7 +49,7 @@ from pathlib import Path
 logger = logging.getLogger("hermes.plugins.gbrain_bridge")
 
 PLUGIN_NAME = "gbrain-bridge"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.2.1"
 PLUGIN_ID = "gbrain-bridge"
 
 SYSTEM_PROMPT_SECTION = (
@@ -71,7 +71,7 @@ WRITEBACK_RULE = (
     "### Writeback (this profile may save memories)\n"
     "When the user states a durable, notable fact about themselves, their people, projects or plans — "
     "a preference, correction, decision, commitment, relationship or project-state change — save it with "
-    "`mcp__gbrain__remember` (one claim per call; set `entity` like `people/moken` or `companies/5ac-vn`; "
+    "`mcp__gbrain__remember` (one claim per call; set `entity` to the subject, e.g. `people/<name>` or `companies/<name>`; "
     "put the session id and date in `provenance`). Call `mcp__gbrain__recall` first and skip if the same claim "
     "is already stored. Never save small talk, secrets or credentials; ask before saving anything private."
 )
