@@ -1,0 +1,32 @@
+name: gbrain-bridge
+label: GBrain Bridge
+version: 1.0.0
+description: >
+  Thin ambient-recall bridge between Hermes Agent and a GBrain knowledge brain
+  (https://github.com/garrytan/gbrain).
+
+  On the first turn of a session it pulls a small context block from GBrain with
+  zero-LLM verbs (context_pack / entity) and injects it into the user message;
+  when the first turn has nothing to look up, it recalls in the background
+  (recall --question) and injects the result on the next turn. It never changes
+  Hermes memory.provider and never writes to the brain.
+
+  Not affiliated with GBrain. Requires the `gbrain` CLI on PATH and a configured
+  GBrain brain.
+author: Moken
+repository: "https://github.com/moken627-hub/hermes-gbrain-bridge"
+requires_env: []
+optional_env:
+  - GBRAIN_BRIDGE_ENABLED
+  - GBRAIN_BRIDGE_CMD
+  - GBRAIN_BRIDGE_TIMEOUT_S
+  - GBRAIN_BRIDGE_MAX_CHARS
+  - GBRAIN_BRIDGE_BUDGET_TOKENS
+  - GBRAIN_BRIDGE_SKIP_PLATFORMS
+  - GBRAIN_BRIDGE_SOURCE_ID
+  - GBRAIN_BRIDGE_LOG
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+provides:
+  - system_prompt_section
