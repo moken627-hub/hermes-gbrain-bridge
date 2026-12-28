@@ -169,11 +169,11 @@ class TestHooks(unittest.TestCase):
         self.assertEqual([c.args[0][1] for c in run.call_args_list], ["recall", "context-pack"])
 
     def test_prompt_section_writeback_only_when_enabled(self):
-        self.assertNotIn("mcp__gbrain__remember", bridge._prompt_section())
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"writeback": True}))
             with mock.patch.object(bridge, "_home", return_value=Path(tmp)):
+                self.assertNotIn("mcp__gbrain__remember", bridge._prompt_section())
+                Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"writeback": True}))
                 self.assertIn("mcp__gbrain__remember", bridge._prompt_section())
 
     def test_register_wires_three_surfaces(self):
