@@ -55,7 +55,7 @@ from pathlib import Path
 logger = logging.getLogger("hermes.plugins.gbrain_bridge")
 
 PLUGIN_NAME = "gbrain-bridge"
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_VERSION = "1.3.1"
 PLUGIN_ID = "gbrain-bridge"
 
 SYSTEM_PROMPT_SECTION = (
@@ -469,10 +469,11 @@ def _lookup_cached(message: str, timeout_s: float) -> tuple[str, str]:
         if hit and now - hit[0] < ttl:
             return hit[1], hit[2]
     text, kind = _candidates_lookup(message, timeout_s)
-    with _lock:
-        if len(_lookup_cache) >= _LOOKUP_CACHE_MAX:
-            _lookup_cache.clear()
-        _lookup_cache[key] = (now, text, kind)
+    if text:
+        with _lock:
+            if len(_lookup_cache) >= _LOOKUP_CACHE_MAX:
+                _lookup_cache.clear()
+            _lookup_cache[key] = (now, text, kind)
     return text, kind
 
 
@@ -724,7 +725,7 @@ def _pre_llm_call(session_id="", user_message=None, conversation_history=None,
         sync = _setting_flag("sync_prefetch", "GBRAIN_BRIDGE_SYNC_PREFETCH", True)
         if is_first_turn or sync:
             wait = _timeout_s() if is_first_turn else min(
-                _timeout_s(), _setting_float("sync_timeout", "GBRAIN_BRIDGE_SYNC_TIMEOUT", 3.0))
+                _timeout_s(), _setting_float("sync_timeout", "GBRAIN_BRIDGE_SYNC_TIMEOUT", 4.0))
             text, kind = _lookup_cached(message, wait) if sync else _candidates_lookup(message, wait)
             if text:
                 with _lock:

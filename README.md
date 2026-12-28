@@ -72,7 +72,7 @@ tail -f $HERMES_HOME/logs/gbrain-bridge.jsonl   # sau vài message sẽ thấy "
 
 ### 1.3.0 — sync prefetch, transcript page, compaction warm
 
-- **sync prefetch**: turn nào không có pending (turn đầu hoặc warm trước lỗi) → `context_pack` đồng bộ (timeout `sync_timeout`, default 3.0 s) + TTL cache 300 s.
+- **sync prefetch**: turn nào không có pending (turn đầu hoặc warm trước lỗi) → `context_pack` đồng bộ (timeout `sync_timeout`, default 4.0 s) + TTL cache 300 s.
 - **Transcript page (option B)**: `transcript_source` (vd `ceo-only`) → turn được buffer (redact secrets, user ≤1500 / assistant ≤2500 chars), flush mỗi `transcript_flush_every` (default 4) turn hoặc khi turn bị interrupt / session kết thúc → `gbrain put`/`append` trang `conversations/sessions/<date>-<session>`. Không đọc `state.db` của Hermes.
 - **Compaction warm**: hook `post_compaction` → warm lại từ `last_window` của session (sau khi context bị nén vẫn có recall).
 - Hooks mới: `post_compaction`, `on_session_end`, `on_session_finalize`, `on_session_reset`.
