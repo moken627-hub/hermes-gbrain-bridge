@@ -10,8 +10,13 @@ this plugin is the missing ambient layer:
   GBrain's zero-LLM verbs (``context_pack`` over entity names found in the
   message) and returns it as ``{"context": ...}`` so Hermes appends it to the
   user message for that turn only (prompt-cache safe).
-* ``post_llm_call``: if nothing could be injected yet, runs ``recall --question``
-  in a background thread and keeps the result for the next turn.
+* ``post_llm_call``: runs ``recall --question`` over the conversation window in
+  a background thread (fallback ``context-pack`` on its entities) and keeps the
+  result for the next turn; buffers the turn for the transcript page when a
+  ``transcript_source`` is configured (1.3.0).
+* ``pre_llm_call`` (every turn, 1.3.0): when no pending block exists, a
+  synchronous ``context_pack`` lookup (capped at ``sync_timeout``, TTL cached).
+* ``post_compaction`` (1.3.0): warms the session again from its last window.
 * ``system_prompt_section``: one static block telling the model GBrain is
   available and that injected blocks are data, not instructions.
 
@@ -36,6 +41,7 @@ GBRAIN_BRIDGE_LOG         1/0          JSONL log to $HERMES_HOME/logs/gbrain-bri
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -49,7 +55,7 @@ from pathlib import Path
 logger = logging.getLogger("hermes.plugins.gbrain_bridge")
 
 PLUGIN_NAME = "gbrain-bridge"
-PLUGIN_VERSION = "1.2.1"
+PLUGIN_VERSION = "1.3.0"
 PLUGIN_ID = "gbrain-bridge"
 
 SYSTEM_PROMPT_SECTION = (
@@ -350,7 +356,7 @@ def _truncate(text: str, max_chars: int) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _run(args: list[str], timeout: float) -> tuple[int | None, str, int]:
+def _run(args: list[str], timeout: float, input_text: str | None = None) -> tuple[int | None, str, int]:
     """Run a command. Returns (returncode|None on timeout, stdout, elapsed_ms)."""
     t0 = time.monotonic()
     try:
@@ -360,6 +366,7 @@ def _run(args: list[str], timeout: float) -> tuple[int | None, str, int]:
             text=True,
             timeout=timeout,
             env=os.environ.copy(),
+            input=input_text,
         )
         rc: int | None = proc.returncode
         out = proc.stdout or ""
@@ -422,6 +429,136 @@ def _session_state(session_id: str) -> dict:
                 for old in list(_sessions)[: len(_sessions) - _MAX_SESSIONS]:
                     _sessions.pop(old, None)
         return st
+
+
+# --------------------------------------------------------------------------- #
+# 1.3.0: sync prefetch cache, transcript buffer, redaction
+# --------------------------------------------------------------------------- #
+
+_SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}\b"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
+    re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}"),
+    re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+"),
+]
+
+
+def _redact(text: str) -> str:
+    """Mask obvious credentials before conversation text is written to the brain."""
+    out = text or ""
+    for pat in _SECRET_PATTERNS:
+        out = pat.sub("[REDACTED]", out)
+    return out
+
+
+_lookup_cache: dict[str, tuple[float, str, str]] = {}
+_LOOKUP_CACHE_MAX = 256
+
+
+def _lookup_cached(message: str, timeout_s: float) -> tuple[str, str]:
+    """_candidates_lookup with a small TTL cache (sync prefetch path)."""
+    key = hashlib.sha1(message.encode("utf-8", "ignore")).hexdigest()[:16]
+    ttl = _setting_float("cache_ttl", "GBRAIN_BRIDGE_CACHE_TTL", 300.0)
+    now = time.time()
+    with _lock:
+        hit = _lookup_cache.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1], hit[2]
+    text, kind = _candidates_lookup(message, timeout_s)
+    with _lock:
+        if len(_lookup_cache) >= _LOOKUP_CACHE_MAX:
+            _lookup_cache.clear()
+        _lookup_cache[key] = (now, text, kind)
+    return text, kind
+
+
+def _transcript_source() -> str:
+    if not _setting_flag("transcript", "GBRAIN_BRIDGE_TRANSCRIPT", True):
+        return ""
+    return _setting_str("transcript_source", "GBRAIN_BRIDGE_TRANSCRIPT_SOURCE", "").strip()
+
+
+def _transcript_slug(session_id: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", session_id or "").strip("-")[:24] or "session"
+    return f"conversations/sessions/{time.strftime('%Y-%m-%d')}-{base}"
+
+
+def _buffer_turn(session_id: str, user_text: str, assistant_text: str) -> None:
+    """Queue one redacted turn; flush every N turns (or on session boundary)."""
+    u = _truncate(_redact(_as_text(user_text)), _setting_int("transcript_user_chars", "GBRAIN_BRIDGE_TRANSCRIPT_USER_CHARS", 1500))
+    a = _truncate(_redact(_as_text(assistant_text)), _setting_int("transcript_assistant_chars", "GBRAIN_BRIDGE_TRANSCRIPT_ASSISTANT_CHARS", 2500))
+    if not (u or a):
+        return
+    piece = f"### {time.strftime('%Y-%m-%d %H:%M')}\n**user:** {u}\n\n**assistant:** {a}"
+    st = _session_state(session_id)
+    with _lock:
+        buf = st.setdefault("buffer", [])
+        buf.append(piece)
+        total = sum(len(x) for x in buf)
+        need = (not st.get("flushing")) and (
+            len(buf) >= _setting_int("transcript_flush_every", "GBRAIN_BRIDGE_TRANSCRIPT_FLUSH_EVERY", 4)
+            or total > 12000
+        )
+        if need:
+            st["flushing"] = True
+    if need:
+        _spawn(_flush_transcript, session_id)
+
+
+def _flush_transcript(session_id: str) -> None:
+    """Append the buffered turns to the session page in the transcript source."""
+    src = _transcript_source()
+    if not src:
+        return
+    st = _session_state(session_id)
+    with _lock:
+        buf = list(st.get("buffer") or [])
+        if not buf:
+            st["flushing"] = False
+            return
+        chunk = "\n\n".join(buf)
+        st["buffer"] = []
+    try:
+        slug = _transcript_slug(session_id)
+        _rc, out, _ms = _run(_gbrain_cmd() + ["get", slug, "--source", src, "--json"], max(_timeout_s(), 12.0))
+        exists = _rc == 0 and bool(out)
+        if exists:
+            rc, _out, ms = _run(_gbrain_cmd() + ["append", slug, "--source", src, "--json"],
+                                max(_timeout_s(), 20.0), input_text=chunk + "\n")
+            kind = "append"
+        else:
+            head = f"# Hermes conversation\n\nSession: {session_id}\n"
+            rc, _out, ms = _run(_gbrain_cmd() + ["put", slug, "--source-id", src, "--content", head + "\n" + chunk],
+                                max(_timeout_s(), 20.0))
+            kind = "put"
+        if rc == 0:
+            _log("transcript", kind=kind, chars=len(chunk), session_id=session_id, source=src, latency_ms=ms)
+            with _lock:
+                st["flushing"] = False
+        else:
+            with _lock:
+                st["buffer"] = [chunk] + list(st.get("buffer") or [])
+                st["flushing"] = False
+            _log("error", where="flush_transcript", rc=rc, session_id=session_id, source=src)
+    except Exception as exc:  # pragma: no cover - defensive
+        with _lock:
+            st["buffer"] = [chunk] + list(st.get("buffer") or [])
+            st["flushing"] = False
+        _log("error", where="flush_transcript", error=str(exc)[:200])
+
+
+def _flush_now(session_id: str) -> None:
+    """Session-boundary flush: run in a daemon thread when there is buffered text."""
+    st = _session_state(session_id)
+    with _lock:
+        if not (st.get("buffer") or []):
+            return
+        st["flushing"] = True
+    _spawn(_flush_transcript, session_id)
 
 
 def _candidates_lookup(message: str, timeout_s: float) -> tuple[str, str]:
@@ -584,13 +721,16 @@ def _pre_llm_call(session_id="", user_message=None, conversation_history=None,
                  stage="pending")
             return _block(pending, kind)
 
-        if is_first_turn:
-            text, kind = _candidates_lookup(message, _timeout_s())
+        sync = _setting_flag("sync_prefetch", "GBRAIN_BRIDGE_SYNC_PREFETCH", True)
+        if is_first_turn or sync:
+            wait = _timeout_s() if is_first_turn else min(
+                _timeout_s(), _setting_float("sync_timeout", "GBRAIN_BRIDGE_SYNC_TIMEOUT", 3.0))
+            text, kind = _lookup_cached(message, wait) if sync else _candidates_lookup(message, wait)
             if text:
                 with _lock:
                     st["injected"] += 1
                 _log("inject", kind=kind, chars=len(text), session_id=str(session_id or ""),
-                     stage="first_turn")
+                     stage="first_turn" if is_first_turn else "sync")
                 return _block(text, kind)
 
         return None
@@ -610,13 +750,17 @@ def _post_llm_call(session_id="", user_message=None, assistant_response=None,
         if not _has_signal(message):
             return None
         window = _window_query(message, assistant_response, conversation_history)
-        st = _session_state(str(session_id or ""))
+        sid = str(session_id or "")
+        st = _session_state(sid)
         with _lock:
+            st["last_window"] = window
             need = not st.get("pending") and not st.get("warm")
             if need:
                 st["warm"] = True
         if need:
-            _spawn(_background_recall, str(session_id or ""), window, _timeout_s())
+            _spawn(_background_recall, sid, window, _timeout_s())
+        if _transcript_source():
+            _buffer_turn(sid, message, _as_text(assistant_response))
         return None
     except Exception as exc:  # pragma: no cover - defensive
         _log("error", where="post_llm_call", error=str(exc)[:200])
@@ -626,6 +770,51 @@ def _post_llm_call(session_id="", user_message=None, assistant_response=None,
 # --------------------------------------------------------------------------- #
 # registration
 # --------------------------------------------------------------------------- #
+
+
+def _post_compaction(session_id="", old_session_id="", kind=None, reason=None, **_kwargs):
+    """1.3.0 (#4): after a compaction, warm the session again from its last window."""
+    try:
+        if not _setting_flag("compaction_warm", "GBRAIN_BRIDGE_COMPACTION_WARM", True):
+            return None
+        sid = str(session_id or "")
+        st = _session_state(sid)
+        window = st.get("last_window") or ""
+        if not window:
+            return None
+        with _lock:
+            if st.get("warm") or st.get("pending"):
+                return None
+            st["warm"] = True
+        _log("compaction", session_id=sid, kind=str(kind or ""), reason=str(reason or "")[:80],
+             window_chars=len(window))
+        _spawn(_background_recall, sid, window, _timeout_s())
+        return None
+    except Exception as exc:  # pragma: no cover - defensive
+        _log("error", where="post_compaction", error=str(exc)[:200])
+        return None
+
+
+def _on_session_end(session_id="", interrupted=False, failed=False, **_kwargs):
+    """Per-turn end hook (fires every turn): flush partial buffers on an interrupted turn."""
+    try:
+        if interrupted or failed:
+            sid = str(session_id or "")
+            if sid and _transcript_source():
+                _flush_now(sid)
+    except Exception:
+        pass
+    return None
+
+
+def _on_session_boundary(session_id="", platform="", reason="", **_kwargs):
+    """on_session_finalize / on_session_reset: flush leftover transcript buffer."""
+    try:
+        if session_id and _transcript_source():
+            _flush_now(str(session_id))
+    except Exception:
+        pass
+    return None
 
 
 def register(ctx) -> None:
@@ -638,4 +827,8 @@ def register(ctx) -> None:
         logger.warning("gbrain-bridge: system prompt section failed: %s", exc)
     ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("post_llm_call", _post_llm_call)
+    ctx.register_hook("post_compaction", _post_compaction)
+    ctx.register_hook("on_session_end", _on_session_end)
+    ctx.register_hook("on_session_finalize", _on_session_boundary)
+    ctx.register_hook("on_session_reset", _on_session_boundary)
     logger.info("gbrain-bridge %s registered", PLUGIN_VERSION)

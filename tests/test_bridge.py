@@ -176,12 +176,56 @@ class TestHooks(unittest.TestCase):
                 Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"writeback": True}))
                 self.assertIn("mcp__gbrain__remember", bridge._prompt_section())
 
-    def test_register_wires_three_surfaces(self):
+    def test_sync_prefetch_when_no_pending(self):
+        bridge._sessions.clear()
+        bridge._lookup_cache.clear()
+        with mock.patch.object(bridge, "_candidates_lookup", return_value=("5ac.vn data", "context_pack")) as lk:
+            out = bridge._pre_llm_call(session_id="s10", user_message="Moken 5ac có gì mới",
+                                       is_first_turn=False, platform="cli")
+        self.assertIsNotNone(out)
+        self.assertIn("5ac.vn data", out)
+        lk.assert_called_once()
+
+    def test_transcript_buffer_redacts_and_flushes(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"transcript_source": "ceo-only",
+                                                                  "transcript_flush_every": 2}))
+            with mock.patch.object(bridge, "_home", return_value=Path(tmp)):
+                with mock.patch.object(bridge, "_spawn") as spawn:
+                    bridge._sessions.clear()
+                    bridge._buffer_turn("sx", "dùng key sk-ABCdef1234567890 nhé", "ok")
+                    self.assertEqual(len(bridge._session_state("sx")["buffer"]), 1)
+                    self.assertIn("[REDACTED]", bridge._session_state("sx")["buffer"][0])
+                    bridge._buffer_turn("sx", "câu 2 5ac", "trả lời 2")
+                    spawn.assert_called_once()
+                # flush: first get fails (page absent) -> put
+                def fake(args, timeout, input_text=None):
+                    if args[1] == "get":
+                        return (1, "", 5)
+                    return (0, "{}", 10)
+                with mock.patch.object(bridge, "_run", side_effect=fake) as run:
+                    bridge._flush_transcript("sx")
+                self.assertEqual(bridge._session_state("sx")["buffer"], [])
+                self.assertIn("put", [c.args[0][1] for c in run.call_args_list])
+                put_args = run.call_args_list[-1].args[0]
+                self.assertEqual(put_args[put_args.index("--source-id") + 1], "ceo-only")
+
+    def test_post_compaction_rewarms(self):
+        bridge._sessions.clear()
+        st = bridge._session_state("sc")
+        st["last_window"] = "câu hỏi cũ"
+        with mock.patch.object(bridge, "_spawn") as spawn:
+            bridge._post_compaction(session_id="sc", kind="summary", reason="threshold")
+        spawn.assert_called_once()
+
+    def test_register_wires_surfaces(self):
         ctx = mock.MagicMock()
         bridge.register(ctx)
         ctx.register_system_prompt_section.assert_called_once()
         names = {call.args[0] for call in ctx.register_hook.call_args_list}
-        self.assertEqual(names, {"pre_llm_call", "post_llm_call"})
+        self.assertEqual(names, {"pre_llm_call", "post_llm_call", "post_compaction",
+                                 "on_session_end", "on_session_finalize", "on_session_reset"})
 
 
 if __name__ == "__main__":

@@ -70,6 +70,13 @@ tail -f $HERMES_HOME/logs/gbrain-bridge.jsonl   # sau vài message sẽ thấy "
 
 Đặt trong `$HERMES_HOME/.env` hoặc service environment (systemd gateway không tự đọc `.env` nếu không có loader; kiểm tra bằng `hermes config env-path`).
 
+### 1.3.0 — sync prefetch, transcript page, compaction warm
+
+- **sync prefetch**: turn nào không có pending (turn đầu hoặc warm trước lỗi) → `context_pack` đồng bộ (timeout `sync_timeout`, default 3.0 s) + TTL cache 300 s.
+- **Transcript page (option B)**: `transcript_source` (vd `ceo-only`) → turn được buffer (redact secrets, user ≤1500 / assistant ≤2500 chars), flush mỗi `transcript_flush_every` (default 4) turn hoặc khi turn bị interrupt / session kết thúc → `gbrain put`/`append` trang `conversations/sessions/<date>-<session>`. Không đọc `state.db` của Hermes.
+- **Compaction warm**: hook `post_compaction` → warm lại từ `last_window` của session (sau khi context bị nén vẫn có recall).
+- Hooks mới: `post_compaction`, `on_session_end`, `on_session_finalize`, `on_session_reset`.
+
 ### Recall nền & writeback (1.2.0)
 
 - Warm path (sau mỗi turn) dùng **cửa sổ hội thoại** (2 user turn gần nhất + reply cuối, ≤1400 ký tự): thử `gbrain recall --question` trước; nếu không có fact nào thì fallback `gbrain context-pack` trên entity trích từ cửa sổ → turn sau vẫn có context.
