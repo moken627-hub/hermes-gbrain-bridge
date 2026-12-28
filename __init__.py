@@ -49,7 +49,7 @@ from pathlib import Path
 logger = logging.getLogger("hermes.plugins.gbrain_bridge")
 
 PLUGIN_NAME = "gbrain-bridge"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 PLUGIN_ID = "gbrain-bridge"
 
 SYSTEM_PROMPT_SECTION = (
@@ -68,8 +68,36 @@ CONTEXT_TITLE = (
 )
 
 # --------------------------------------------------------------------------- #
-# config
+# config: env vars, plus an optional per-profile override file
+#   $HERMES_HOME/gbrain-bridge.json  ({"source_id": "tuvi-project", ...})
 # --------------------------------------------------------------------------- #
+
+_SETTINGS_FILE = "gbrain-bridge.json"
+
+
+def _home() -> Path:
+    """Current Hermes home (profile-scoped contextvar when the gateway multiplexes profiles)."""
+    try:
+        from hermes_constants import get_hermes_home  # type: ignore
+        home = get_hermes_home()
+        if home:
+            return Path(str(home))
+    except Exception:
+        pass
+    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+
+
+def _profile_settings() -> dict:
+    """Optional per-profile overrides: $HERMES_HOME/gbrain-bridge.json (<= 100 KB)."""
+    try:
+        path = _home() / _SETTINGS_FILE
+        if path.is_file() and path.stat().st_size <= 100_000:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
 
 
 def _env_flag(name: str, default: bool = True) -> bool:
@@ -95,8 +123,44 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _setting_str(key: str, env: str, default: str = "") -> str:
+    v = _profile_settings().get(key)
+    if isinstance(v, str) and v.strip():
+        return v.strip()
+    return (os.environ.get(env) or "").strip() or default
+
+
+def _setting_float(key: str, env: str, default: float) -> float:
+    v = _profile_settings().get(key)
+    try:
+        f = float(v)  # type: ignore[arg-type]
+        if f > 0:
+            return f
+    except Exception:
+        pass
+    return _env_float(env, default)
+
+
+def _setting_int(key: str, env: str, default: int) -> int:
+    v = _profile_settings().get(key)
+    try:
+        n = int(float(v))  # type: ignore[arg-type]
+        if n > 0:
+            return n
+    except Exception:
+        pass
+    return _env_int(env, default)
+
+
+def _setting_flag(key: str, env: str, default: bool = True) -> bool:
+    v = _profile_settings().get(key)
+    if isinstance(v, bool):
+        return v
+    return _env_flag(env, default)
+
+
 def _gbrain_cmd() -> list[str]:
-    raw = (os.environ.get("GBRAIN_BRIDGE_CMD") or "gbrain").strip() or "gbrain"
+    raw = _setting_str("cmd", "GBRAIN_BRIDGE_CMD", "gbrain")
     try:
         return shlex.split(raw)
     except Exception:
@@ -104,29 +168,29 @@ def _gbrain_cmd() -> list[str]:
 
 
 def _timeout_s() -> float:
-    return _env_float("GBRAIN_BRIDGE_TIMEOUT_S", 4.0)
+    return _setting_float("timeout_s", "GBRAIN_BRIDGE_TIMEOUT_S", 4.0)
 
 
 def _max_chars() -> int:
-    return _env_int("GBRAIN_BRIDGE_MAX_CHARS", 1200)
+    return _setting_int("max_chars", "GBRAIN_BRIDGE_MAX_CHARS", 1200)
 
 
 def _budget_tokens() -> int:
-    return _env_int("GBRAIN_BRIDGE_BUDGET_TOKENS", 700)
+    return _setting_int("budget_tokens", "GBRAIN_BRIDGE_BUDGET_TOKENS", 700)
 
 
 def _skip_platforms() -> set[str]:
-    raw = os.environ.get("GBRAIN_BRIDGE_SKIP_PLATFORMS", "cron,subagent")
+    raw = _setting_str("skip_platforms", "GBRAIN_BRIDGE_SKIP_PLATFORMS", "cron,subagent")
     return {p.strip().lower() for p in raw.split(",") if p.strip()}
 
 
 def _source_id() -> str:
-    return (os.environ.get("GBRAIN_BRIDGE_SOURCE_ID") or "").strip()
+    """Source id the lookup is pinned to (per-profile gbrain-bridge.json or env)."""
+    return _setting_str("source_id", "GBRAIN_BRIDGE_SOURCE_ID", "")
 
 
 def _log_path() -> Path:
-    home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
-    return Path(home) / "logs" / "gbrain-bridge.jsonl"
+    return _home() / "logs" / "gbrain-bridge.jsonl"
 
 
 # --------------------------------------------------------------------------- #
@@ -138,7 +202,7 @@ _log_lock = threading.Lock()
 
 def _log(event: str, **fields) -> None:
     try:
-        if not _env_flag("GBRAIN_BRIDGE_LOG", True):
+        if not _setting_flag("log", "GBRAIN_BRIDGE_LOG", True):
             return
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event}
         rec.update(fields)
@@ -162,6 +226,11 @@ _ACK_WORDS = {
     "ừ", "u", "uh", "um", "ừm", "chào", "chao", "hi", "hello", "halo", "alo",
     "go", "go ahead", "làm đi", "lam di", "được", "duoc", "được rồi", "duoc roi",
     "xong", "next", "lgtm", "k", "start", "bắt đầu", "bat dau", "chạy", "chay",
+}
+_LEAD_WORDS = {
+    "giải", "so", "cho", "hãy", "làm", "nếu", "theo", "bạn", "tôi", "hôm", "có", "và",
+    "nhưng", "vậy", "thế", "để", "khi", "sao", "tại", "với", "một", "những", "các", "hãy",
+    "xin", "giúp", "kiểm", "xem", "cho", "nói", "hỏi", "cần", "muốn", "đang",
 }
 _PUNCT_RE = re.compile(r"^[\s!?.,:;~…\-()\[\]{}'\"“”‘’]+|[\s!?.,:;~…\-()\[\]{}'\"“”‘’]+$")
 _QUOTED_RE = re.compile(r"[\"“”'‘’]([^\"“”'‘’\n]{2,60})[\"“”'‘’]")
@@ -191,8 +260,16 @@ def _has_signal(message: str) -> bool:
     return norm not in _ACK_WORDS
 
 
+def _name_like(token: str) -> bool:
+    """Uppercase-initial or containing a digit: a plausible proper name in a message."""
+    has_digit = any(ch.isdigit() for ch in token)
+    letters = [ch for ch in token if ch.isalpha()]
+    capitalised = bool(letters) and letters[0].isupper()
+    return has_digit or capitalised
+
+
 def _candidates(message: str, limit: int = 4) -> list[str]:
-    """Candidate entity names: quoted phrases + capitalised words + tokens with digits."""
+    """Candidate entity names: quoted phrases, runs of name-like tokens, then singles."""
     out: list[str] = []
     seen: set[str] = set()
 
@@ -209,17 +286,37 @@ def _candidates(message: str, limit: int = 4) -> list[str]:
     for match in _QUOTED_RE.finditer(message or ""):
         add(match.group(1))
 
-    for token in _TOKEN_RE.findall(message or ""):
-        token = token.strip(".,;:!?()[]{}'\"“”‘’")
-        if len(token) < 2 or len(token) > 40:
-            continue
-        has_digit = any(ch.isdigit() for ch in token)
-        letters = [ch for ch in token if ch.isalpha()]
-        capitalised = bool(letters) and letters[0].isupper()
-        if has_digit or capitalised:
-            add(token)
+    tokens: list[str] = []
+    for raw in _TOKEN_RE.findall(message or ""):
+        token = raw.strip(".,;:!?()[]{}'\"“”‘’")
+        if 2 <= len(token) <= 40:
+            tokens.append(token)
+
+    # Runs of consecutive name-like tokens -> one phrase ("Tử Vi Đầu Số", "Tiểu Hạn 1").
+    in_run = [False] * len(tokens)
+    i = 0
+    while i < len(tokens):
+        if _name_like(tokens[i]):
+            j = i
+            while j + 1 < len(tokens) and _name_like(tokens[j + 1]):
+                j += 1
+            if j > i:
+                add(" ".join(tokens[i:j + 1]))
+                for k in range(i, j + 1):
+                    in_run[k] = True
+            i = j + 1
+        else:
+            i += 1
+
+    # Standalone name-like tokens not already inside a run (skip a sentence-initial one).
+    for idx, token in enumerate(tokens):
         if len(out) >= limit:
             break
+        if in_run[idx] or not _name_like(token):
+            continue
+        if idx == 0 and not any(ch.isdigit() for ch in token) and token.lower() in _LEAD_WORDS:
+            continue
+        add(token)
     return out[:limit]
 
 
@@ -328,9 +425,9 @@ def _candidates_lookup(message: str, timeout_s: float) -> tuple[str, str]:
     if rc == 0:
         text = _context_pack_text(out, _max_chars())
         if text:
-            _log("inject", kind="context_pack", latency_ms=ms, chars=len(text), candidates=cands)
+            _log("inject", kind="context_pack", latency_ms=ms, chars=len(text), candidates=cands, source=source)
             return text, "context_pack"
-    _log("miss", kind="context_pack", latency_ms=ms, rc=rc, candidates=cands)
+    _log("miss", kind="context_pack", latency_ms=ms, rc=rc, candidates=cands, source=source)
     return "", ""
 
 
@@ -356,7 +453,7 @@ def _background_recall(session_id: str, message: str, timeout_s: float) -> None:
                 st["pending_kind"] = "recall"
             st["warm"] = False
         _log("warm", kind="recall", latency_ms=ms, rc=rc, chars=len(text),
-             session_id=session_id)
+             session_id=session_id, source=source)
     except Exception as exc:  # pragma: no cover - defensive
         _log("error", where="background_recall", error=str(exc)[:200])
         try:
@@ -386,7 +483,7 @@ def _block(text: str, kind: str) -> str:
 def _pre_llm_call(session_id="", user_message=None, conversation_history=None,
                   is_first_turn=False, model="", platform="", **_kwargs):
     try:
-        if not _env_flag("GBRAIN_BRIDGE_ENABLED", True):
+        if not _setting_flag("enabled", "GBRAIN_BRIDGE_ENABLED", True):
             return None
         if str(platform or "").lower() in _skip_platforms():
             return None
@@ -425,7 +522,7 @@ def _pre_llm_call(session_id="", user_message=None, conversation_history=None,
 def _post_llm_call(session_id="", user_message=None, assistant_response=None,
                    conversation_history=None, model="", platform="", **_kwargs):
     try:
-        if not _env_flag("GBRAIN_BRIDGE_ENABLED", True):
+        if not _setting_flag("enabled", "GBRAIN_BRIDGE_ENABLED", True):
             return None
         if str(platform or "").lower() in _skip_platforms():
             return None

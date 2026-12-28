@@ -70,6 +70,17 @@ tail -f $HERMES_HOME/logs/gbrain-bridge.jsonl   # sau vài message sẽ thấy "
 
 Đặt trong `$HERMES_HOME/.env` hoặc service environment (systemd gateway không tự đọc `.env` nếu không có loader; kiểm tra bằng `hermes config env-path`).
 
+### Ghi đè theo profile — `$HERMES_HOME/gbrain-bridge.json`
+
+Gateway multiplex chạy 1 process cho nhiều profile ⇒ biến môi trường là chung. Với tùy chỉnh riêng từng profile, đặt file JSON trong home của profile đó (ví dụ `/root/.hermes/profiles/tuvi-master/gbrain-bridge.json`):
+
+```json
+{"source_id": "tuvi-project", "timeout_s": 4.0, "budget_tokens": 700}
+```
+
+`source_id` ghim `context-pack --source-id` và `recall --source` ⇒ bot công khai (Tử Vi, Du học, Sim…) chỉ đọc đúng KB nguồn của mình. (CLI `gbrain` local không bị scope như MCP token, nên thiếu `source_id` = đọc mọi source — luôn đặt `source_id` cho bot khách.)
+
+
 ### Cách hoạt động (ngắn)
 
 ```

@@ -56,6 +56,15 @@ class TestHooks(unittest.TestCase):
     def setUp(self):
         bridge._sessions.clear()
         os.environ.pop("GBRAIN_BRIDGE_ENABLED", None)
+        os.environ.pop("GBRAIN_BRIDGE_SOURCE_ID", None)
+        self._old_log = os.environ.get("GBRAIN_BRIDGE_LOG")
+        os.environ["GBRAIN_BRIDGE_LOG"] = "0"  # tests never write the measurement log
+
+    def tearDown(self):
+        if self._old_log is None:
+            os.environ.pop("GBRAIN_BRIDGE_LOG", None)
+        else:
+            os.environ["GBRAIN_BRIDGE_LOG"] = self._old_log
 
     def test_first_turn_context_pack_injected(self):
         with mock.patch.object(bridge, "_run", return_value=(0, CONTEXT_PACK_JSON, 120)) as run:
@@ -122,6 +131,19 @@ class TestHooks(unittest.TestCase):
         st = bridge._session_state("s7")
         self.assertEqual(st["pending_kind"], "recall")
         self.assertIn("5ac runs on Hermes.", st["pending"])
+
+    def test_profile_settings_file_overrides_source(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"source_id": "tuvi-project"}))
+            with mock.patch.object(bridge, "_home", return_value=Path(tmp)):
+                self.assertEqual(bridge._source_id(), "tuvi-project")
+                with mock.patch.object(bridge, "_run", return_value=(0, CONTEXT_PACK_JSON, 50)) as run:
+                    bridge._pre_llm_call(session_id="s8", user_message="Moken hỏi lá số 5ac",
+                                         is_first_turn=True, platform="telegram")
+                called = run.call_args[0][0]
+                self.assertIn("--source-id", called)
+                self.assertEqual(called[called.index("--source-id") + 1], "tuvi-project")
 
     def test_register_wires_three_surfaces(self):
         ctx = mock.MagicMock()
