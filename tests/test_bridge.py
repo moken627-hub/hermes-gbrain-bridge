@@ -54,11 +54,19 @@ class TestHelpers(unittest.TestCase):
 
 class TestHooks(unittest.TestCase):
     def setUp(self):
+        import tempfile
         bridge._sessions.clear()
+        bridge._lookup_cache.clear()
         os.environ.pop("GBRAIN_BRIDGE_ENABLED", None)
         os.environ.pop("GBRAIN_BRIDGE_SOURCE_ID", None)
         self._old_log = os.environ.get("GBRAIN_BRIDGE_LOG")
         os.environ["GBRAIN_BRIDGE_LOG"] = "0"  # tests never write the measurement log
+        # isolate the host's profile settings file (gbrain-bridge.json)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._home_patch = mock.patch.object(bridge, "_home", return_value=Path(self._tmp.name))
+        self._home_patch.start()
+        self.addCleanup(self._home_patch.stop)
 
     def tearDown(self):
         if self._old_log is None:
@@ -218,6 +226,25 @@ class TestHooks(unittest.TestCase):
         with mock.patch.object(bridge, "_spawn") as spawn:
             bridge._post_compaction(session_id="sc", kind="summary", reason="threshold")
         spawn.assert_called_once()
+
+    def test_conversation_lookup_and_warm_block(self):
+        import tempfile
+        rows = [{"slug": "conversations/sessions/2026-12-29-x", "chunk_text": "chi phí du học Mỹ 30k"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"transcript_source": "duhoc-conversations"}))
+            with mock.patch.object(bridge, "_home", return_value=Path(tmp)):
+                self.assertEqual(bridge._conv_source(), "duhoc-conversations")
+                def fake(args, timeout, input_text=None):
+                    if args[1] == "recall":
+                        return (0, json.dumps({"facts": []}), 10)
+                    if args[1] == "context-pack":
+                        return (0, CONTEXT_PACK_JSON, 10)
+                    return (0, json.dumps(rows), 10)
+                with mock.patch.object(bridge, "_run", side_effect=fake):
+                    bridge._background_recall("scv", "chi phí du học Mỹ", 4.0)
+                st = bridge._session_state("scv")
+                self.assertIn("Conversation log", st["pending"])
+                self.assertIn("duhoc-conversations", bridge._prompt_section())
 
     def test_register_wires_surfaces(self):
         ctx = mock.MagicMock()

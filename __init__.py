@@ -55,7 +55,7 @@ from pathlib import Path
 logger = logging.getLogger("hermes.plugins.gbrain_bridge")
 
 PLUGIN_NAME = "gbrain-bridge"
-PLUGIN_VERSION = "1.3.1"
+PLUGIN_VERSION = "1.4.0"
 PLUGIN_ID = "gbrain-bridge"
 
 SYSTEM_PROMPT_SECTION = (
@@ -88,6 +88,11 @@ def _prompt_section(session_info=None) -> str:
     text = SYSTEM_PROMPT_SECTION
     if _setting_flag("writeback", "GBRAIN_BRIDGE_WRITEBACK", False):
         text = text + "\n\n" + WRITEBACK_RULE
+    conv = _conv_source()
+    if conv:
+        text = text + ("\n\n### Conversation log\nPast conversations are stored in the gbrain source "
+                       f"`{conv}` (pages `conversations/sessions/...`). Search them with `mcp__gbrain__search` "
+                       "or read one with `mcp__gbrain__get_page` when you need earlier context; cite what you find.")
     return text
 
 # --------------------------------------------------------------------------- #
@@ -488,6 +493,49 @@ def _transcript_slug(session_id: str) -> str:
     return f"conversations/sessions/{time.strftime('%Y-%m-%d')}-{base}"
 
 
+def _conv_source() -> str:
+    """Source read for conversation memory (defaults to the transcript target)."""
+    return (_setting_str("conversation_source", "GBRAIN_BRIDGE_CONVERSATION_SOURCE", "").strip()
+            or _transcript_source())
+
+
+def _search_query(window: str) -> str:
+    t = re.sub(r"\s+", " ", window or "").strip()
+    return t[-240:]
+
+
+def _conversation_lookup(window: str, timeout_s: float) -> str:
+    """Search the profile's conversation-log source; returns a short block or ''."""
+    src = _conv_source()
+    if not src:
+        return ""
+    q = _search_query(window)
+    if len(q) < 4:
+        return ""
+    args = _gbrain_cmd() + ["search", q, "--source-id", src, "--limit", "3",
+                            "--snippet-chars", "400", "--json"]
+    rc, out, _ms = _run(args, timeout_s)
+    if rc != 0:
+        return ""
+    try:
+        rows = json.loads(out)
+    except Exception:
+        return ""
+    if not isinstance(rows, list):
+        return ""
+    lines: list[str] = []
+    for r in rows[:2]:
+        if not isinstance(r, dict):
+            continue
+        sn = re.sub(r"\s+", " ", str(r.get("chunk_text") or "")).strip()
+        if not sn:
+            continue
+        lines.append(f"- {r.get('slug', '')}: {_truncate(sn, 360)}")
+    if not lines:
+        return ""
+    return "### Conversation log (your own past sessions — retrieved data)\n" + "\n".join(lines)
+
+
 def _buffer_turn(session_id: str, user_text: str, assistant_text: str) -> None:
     """Queue one redacted turn; flush every N turns (or on session boundary)."""
     u = _truncate(_redact(_as_text(user_text)), _setting_int("transcript_user_chars", "GBRAIN_BRIDGE_TRANSCRIPT_USER_CHARS", 1500))
@@ -665,6 +713,14 @@ def _background_recall(session_id: str, message: str, timeout_s: float) -> None:
             else:
                 _log("warm", kind="recall", latency_ms=ms, rc=rc, chars=0,
                      session_id=session_id, source=source)
+
+        if _conv_source():
+            conv = _conversation_lookup(message, max(timeout_s, 10.0))
+            if conv:
+                text = (text + "\n\n" + conv) if text else conv
+                kind = kind or "recall"
+                text = _truncate(text, max(_max_chars(), 1500))
+                _log("conversation", chars=len(conv), session_id=session_id, source=_conv_source())
 
         st = _session_state(session_id)
         with _lock:

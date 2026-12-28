@@ -70,6 +70,12 @@ tail -f $HERMES_HOME/logs/gbrain-bridge.jsonl   # sau vài message sẽ thấy "
 
 Đặt trong `$HERMES_HOME/.env` hoặc service environment (systemd gateway không tự đọc `.env` nếu không có loader; kiểm tra bằng `hermes config env-path`).
 
+### 1.4.0 — per-profile conversation source
+
+- `transcript_source`: where transcript pages are written (separate source per profile, e.g. `duhoc-conversations` — never the KB source).
+- `conversation_source` (mặc định = `transcript_source`): warm path chạy `gbrain search` trên source này và ghép block "Conversation log" vào pending; system prompt section thêm dòng chỉ source cho model `mcp__gbrain__search`/`get_page`.
+- Cần cấp read grant cho client token của profile với source conversation (`gbrain auth rescope --client <id> --sources <kb>,<conv>`).
+
 ### 1.3.0 — sync prefetch, transcript page, compaction warm
 
 - **sync prefetch**: turn nào không có pending (turn đầu hoặc warm trước lỗi) → `context_pack` đồng bộ (timeout `sync_timeout`, default 4.0 s) + TTL cache 300 s.
