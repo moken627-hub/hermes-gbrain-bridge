@@ -70,6 +70,11 @@ tail -f $HERMES_HOME/logs/gbrain-bridge.jsonl   # sau vài message sẽ thấy "
 
 Đặt trong `$HERMES_HOME/.env` hoặc service environment (systemd gateway không tự đọc `.env` nếu không có loader; kiểm tra bằng `hermes config env-path`).
 
+### Recall nền & writeback (1.2.0)
+
+- Warm path (sau mỗi turn) dùng **cửa sổ hội thoại** (2 user turn gần nhất + reply cuối, ≤1400 ký tự): thử `gbrain recall --question` trước; nếu không có fact nào thì fallback `gbrain context-pack` trên entity trích từ cửa sổ → turn sau vẫn có context.
+- **Writeback** (tuỳ chọn, mặc định tắt): đặt `"writeback": true` trong `gbrain-bridge.json` của profile → system prompt section thêm luật: lưu fact bền vững bằng `mcp__gbrain__remember` (cần `remember` trong `mcp_servers.gbrain.tools.include`). Dùng cho profile CEO (default), KHÔNG bật cho bot khách.
+
 ### Ghi đè theo profile — `$HERMES_HOME/gbrain-bridge.json`
 
 Gateway multiplex chạy 1 process cho nhiều profile ⇒ biến môi trường là chung. Với tùy chỉnh riêng từng profile, đặt file JSON trong home của profile đó (ví dụ `/root/.hermes/profiles/tuvi-master/gbrain-bridge.json`):

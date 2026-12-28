@@ -145,6 +145,37 @@ class TestHooks(unittest.TestCase):
                 self.assertIn("--source-id", called)
                 self.assertEqual(called[called.index("--source-id") + 1], "tuvi-project")
 
+    def test_window_query_includes_previous_turns(self):
+        hist = [
+            {"role": "user", "content": "câu cũ một"},
+            {"role": "assistant", "content": "trả lời cũ"},
+            {"role": "user", "content": "câu hiện tại"},
+        ]
+        w = bridge._window_query("câu hiện tại", "trả lời mới", hist)
+        self.assertIn("câu cũ một", w)
+        self.assertIn("câu hiện tại", w)
+        self.assertIn("trả lời mới", w)
+
+    def test_warm_falls_back_to_context_pack(self):
+        def fake(args, timeout):
+            if args[1] == "recall":
+                return (0, json.dumps({"facts": []}), 10)
+            return (0, CONTEXT_PACK_JSON, 20)
+        with mock.patch.object(bridge, "_run", side_effect=fake) as run:
+            bridge._background_recall("s9", "Moken ơi cho tôi hỏi giá 5ac thế nào", 4.0)
+        st = bridge._session_state("s9")
+        self.assertEqual(st["pending_kind"], "context_pack")
+        self.assertIn("5ac.vn", st["pending"])
+        self.assertEqual([c.args[0][1] for c in run.call_args_list], ["recall", "context-pack"])
+
+    def test_prompt_section_writeback_only_when_enabled(self):
+        self.assertNotIn("mcp__gbrain__remember", bridge._prompt_section())
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "gbrain-bridge.json").write_text(json.dumps({"writeback": True}))
+            with mock.patch.object(bridge, "_home", return_value=Path(tmp)):
+                self.assertIn("mcp__gbrain__remember", bridge._prompt_section())
+
     def test_register_wires_three_surfaces(self):
         ctx = mock.MagicMock()
         bridge.register(ctx)

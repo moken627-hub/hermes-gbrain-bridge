@@ -1,6 +1,6 @@
 name: gbrain-bridge
 label: GBrain Bridge
-version: 1.1.0
+version: 1.2.0
 description: >
   Thin ambient-recall bridge between Hermes Agent and a GBrain knowledge brain
   (https://github.com/garrytan/gbrain).
